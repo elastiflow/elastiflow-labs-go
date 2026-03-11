@@ -3,6 +3,7 @@ package flowlogconnector
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -24,11 +25,35 @@ func newTestLogs(bodies ...string) plog.Logs {
 	return ld
 }
 
-func newTestConnector(t *testing.T, sink *consumertest.TracesSink) *flowlogConnector {
+func newTestConnector(t *testing.T, sink *consumertest.TracesSink) *flowLogConnector {
 	t.Helper()
 	c, err := newConnector(zaptest.NewLogger(t), &Config{}, sink)
 	require.NoError(t, err)
 	return c
+}
+
+func newStartedTestConnector(t *testing.T, sink *consumertest.TracesSink) *flowLogConnector {
+	t.Helper()
+	c := newTestConnector(t, sink)
+	ctx, cancel := context.WithCancel(context.Background())
+	require.NoError(t, c.Start(ctx, nil))
+	t.Cleanup(func() {
+		cancel()
+		require.NoError(t, c.Shutdown(context.Background()))
+	})
+	return c
+}
+
+func requireConsumedTraces(t *testing.T, sink *consumertest.TracesSink, want int) []ptrace.Traces {
+	t.Helper()
+
+	var traces []ptrace.Traces
+	require.Eventually(t, func() bool {
+		traces = sink.AllTraces()
+		return len(traces) == want
+	}, time.Second, 10*time.Millisecond)
+
+	return traces
 }
 
 func TestNewConnector(t *testing.T) {
@@ -65,7 +90,6 @@ func TestConsumeLogs(t *testing.T) {
 		name          string
 		bodies        []string
 		wantSpanCount int
-		wantConsumed  bool
 	}{
 		{
 			name:          "empty log body produces no spans",
@@ -83,7 +107,6 @@ func TestConsumeLogs(t *testing.T) {
 				header + "\n2 10.0.0.1 10.0.0.2 443 49152 6 1620000000 1620000060 ACCEPT",
 			},
 			wantSpanCount: 1,
-			wantConsumed:  true,
 		},
 		{
 			name: "multiple data lines in one body",
@@ -93,7 +116,6 @@ func TestConsumeLogs(t *testing.T) {
 					"2 10.0.0.3 10.0.0.4 80 49153 17 1620000100 1620000160 REJECT",
 			},
 			wantSpanCount: 2,
-			wantConsumed:  true,
 		},
 		{
 			name:          "data without prior header is skipped",
@@ -113,7 +135,6 @@ func TestConsumeLogs(t *testing.T) {
 				header + "\n\n2 10.0.0.1 10.0.0.2 443 49152 6 1620000000 1620000060 ACCEPT\n\n",
 			},
 			wantSpanCount: 1,
-			wantConsumed:  true,
 		},
 		{
 			name: "whitespace-only lines are ignored",
@@ -121,7 +142,6 @@ func TestConsumeLogs(t *testing.T) {
 				header + "\n   \n2 10.0.0.1 10.0.0.2 443 49152 6 1620000000 1620000060 ACCEPT",
 			},
 			wantSpanCount: 1,
-			wantConsumed:  true,
 		},
 		{
 			name: "multiple log records in single batch",
@@ -130,25 +150,19 @@ func TestConsumeLogs(t *testing.T) {
 				header + "\n2 10.0.0.3 10.0.0.4 80 49153 17 1620000100 1620000160 REJECT",
 			},
 			wantSpanCount: 2,
-			wantConsumed:  true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			sink := &consumertest.TracesSink{}
-			c := newTestConnector(t, sink)
+			c := newStartedTestConnector(t, sink)
 
 			ld := newTestLogs(tt.bodies...)
 			err := c.ConsumeLogs(context.Background(), ld)
 			require.NoError(t, err)
 
-			if !tt.wantConsumed {
-				assert.Empty(t, sink.AllTraces())
-				return
-			}
-
-			allTraces := sink.AllTraces()
+			allTraces := requireConsumedTraces(t, sink, 1)
 			require.Len(t, allTraces, 1)
 
 			totalSpans := 0
@@ -292,7 +306,7 @@ func TestBuildSpanAttributes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			sink := &consumertest.TracesSink{}
-			c := newTestConnector(t, sink)
+			c := newStartedTestConnector(t, sink)
 
 			body := tt.header + "\n" + tt.dataLine
 			ld := newTestLogs(body)
@@ -300,7 +314,7 @@ func TestBuildSpanAttributes(t *testing.T) {
 			err := c.ConsumeLogs(context.Background(), ld)
 			require.NoError(t, err)
 
-			allTraces := sink.AllTraces()
+			allTraces := requireConsumedTraces(t, sink, 1)
 			require.Len(t, allTraces, 1)
 
 			td := allTraces[0]

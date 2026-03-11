@@ -8,6 +8,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/elastiflow/pipelines"
+	"github.com/elastiflow/pipelines/datastreams"
+	"github.com/elastiflow/pipelines/datastreams/sources"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/consumer"
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -16,91 +19,147 @@ import (
 	"go.uber.org/zap"
 )
 
-type flowlogConnector struct {
+type flowLogConnector struct {
 	logger       *zap.Logger
 	config       *Config
 	nextConsumer consumer.Traces
-	fields       []string
+	receiver     chan plog.Logs
+	errors       chan error
+	pipeline     *pipelines.Pipeline[plog.Logs, ptrace.Traces]
 }
 
 func newConnector(
 	logger *zap.Logger,
 	cfg *Config,
 	next consumer.Traces,
-) (*flowlogConnector, error) {
-	return &flowlogConnector{
-		logger:       logger,
-		config:       cfg,
+) (*flowLogConnector, error) {
+	return &flowLogConnector{
+		config: cfg,
+		logger: logger,
+
 		nextConsumer: next,
+		receiver:     make(chan plog.Logs),
+		errors:       make(chan error, 16),
 	}, nil
 }
 
-func (c *flowlogConnector) Capabilities() consumer.Capabilities {
+func (c *flowLogConnector) Capabilities() consumer.Capabilities {
 	return consumer.Capabilities{MutatesData: false}
 }
 
-func (c *flowlogConnector) Start(_ context.Context, _ component.Host) error {
-	return nil
-}
+func (c *flowLogConnector) Start(ctx context.Context, _ component.Host) error {
+	c.pipeline = pipelines.New[plog.Logs, ptrace.Traces](ctx, sources.FromChannel(c.receiver), make(chan error))
+	go func() {
+		c.errors <- c.pipeline.Start(func(stream datastreams.DataStream[plog.Logs]) datastreams.DataStream[ptrace.Traces] {
+			return streamSpansWithLogger(c.logger, stream)
+		}).Sink(c)
+	}()
 
-func (c *flowlogConnector) Shutdown(_ context.Context) error {
-	return nil
-}
-
-func (c *flowlogConnector) ConsumeLogs(ctx context.Context, ld plog.Logs) error {
-	traces := ptrace.NewTraces()
-
-	// TODO: Replace with this wi
-	for i := 0; i < ld.ResourceLogs().Len(); i++ {
-		rl := ld.ResourceLogs().At(i)
-		for j := 0; j < rl.ScopeLogs().Len(); j++ {
-			sl := rl.ScopeLogs().At(j)
-			for k := 0; k < sl.LogRecords().Len(); k++ {
-				lr := sl.LogRecords().At(k)
-				body := lr.Body().Str()
-				if body == "" {
-					continue
-				}
-
-				for _, line := range strings.Split(body, "\n") {
-					line = strings.TrimSpace(line)
-					if line == "" {
-						continue
-					}
-
-					parts := strings.Fields(line)
-					if len(parts) == 0 {
-						continue
-					}
-
-					if parts[0] == "version" {
-						c.fields = parts
-						continue
-					}
-
-					if c.fields == nil || len(parts) != len(c.fields) {
-						c.logger.Warn("skipping line: field count mismatch or no header",
-							zap.Int("expected", len(c.fields)),
-							zap.Int("got", len(parts)),
-						)
-						continue
-					}
-
-					c.buildSpan(traces, parts)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case err := <-c.errors:
+				if err != nil {
+					c.logger.Error("error in pipeline", zap.Error(err))
 				}
 			}
 		}
-	}
-
-	if traces.SpanCount() == 0 {
-		return nil
-	}
-	return c.nextConsumer.ConsumeTraces(ctx, traces)
+	}()
+	return nil
 }
 
-func (c *flowlogConnector) buildSpan(traces ptrace.Traces, values []string) {
-	record := make(map[string]string, len(c.fields))
-	for i, name := range c.fields {
+func (c *flowLogConnector) Shutdown(_ context.Context) error {
+	if c.pipeline == nil {
+		return nil
+	}
+	c.pipeline.Close()
+	return nil
+}
+
+func (c *flowLogConnector) ConsumeLogs(ctx context.Context, ld plog.Logs) error {
+	c.receiver <- ld
+	return nil
+}
+
+func (c *flowLogConnector) Sink(ctx context.Context, ds datastreams.DataStream[ptrace.Traces]) error {
+	for elem := range ds.Out() {
+		c.errors <- c.nextConsumer.ConsumeTraces(ctx, elem)
+	}
+	return nil
+}
+
+func streamSpansWithLogger(
+	logger *zap.Logger,
+	stream datastreams.DataStream[plog.Logs],
+) datastreams.DataStream[ptrace.Traces] {
+	if logger == nil {
+		logger = zap.NewNop()
+	}
+
+	return datastreams.Map(
+		stream,
+		func(ld plog.Logs) (ptrace.Traces, error) {
+			traces := ptrace.NewTraces()
+			var fields []string
+			for i := 0; i < ld.ResourceLogs().Len(); i++ {
+				rl := ld.ResourceLogs().At(i)
+				for j := 0; j < rl.ScopeLogs().Len(); j++ {
+					sl := rl.ScopeLogs().At(j)
+					for k := 0; k < sl.LogRecords().Len(); k++ {
+						lr := sl.LogRecords().At(k)
+						body := lr.Body().Str()
+						if body == "" {
+							continue
+						}
+
+						for _, line := range strings.Split(body, "\n") {
+							line = strings.TrimSpace(line)
+							if line == "" {
+								continue
+							}
+
+							parts := strings.Fields(line)
+							if len(parts) == 0 {
+								continue
+							}
+
+							if parts[0] == "version" {
+								fields = parts
+								continue
+							}
+
+							if fields == nil || len(parts) != len(fields) {
+								logger.Warn("skipping line: field count mismatch or no header",
+									zap.Int("expected", len(fields)),
+									zap.Int("got", len(parts)),
+								)
+								continue
+							}
+
+							buildSpan(fields, traces, parts)
+						}
+					}
+				}
+			}
+
+			return traces, nil
+		},
+		datastreams.Params{
+			BufferSize: 128,
+			Num:        3,
+		},
+	)
+}
+
+func buildSpan(
+	fields []string,
+	traces ptrace.Traces,
+	values []string,
+) {
+	record := make(map[string]string, len(fields))
+	for i, name := range fields {
 		if values[i] != "-" {
 			record[name] = values[i]
 		}

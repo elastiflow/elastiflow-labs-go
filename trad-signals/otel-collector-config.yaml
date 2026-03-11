@@ -1,0 +1,49 @@
+extensions:
+  text_encoding:
+    encoding: utf8
+    unmarshaling_separator: "\n"
+
+receivers:
+  awss3:
+    starttime: "2026-01-01"
+    endtime: "2026-01-02"
+    s3downloader:
+      region: us-east-1
+      s3_bucket: my-vpc-flow-logs
+      s3_prefix: AWSLogs/123456789012/vpcflowlogs/us-east-1
+      s3_partition: "minute"
+      endpoint: http://minio:9000
+      s3_force_path_style: true
+    encodings:
+      - extension: text_encoding
+        suffix: ".log.gz"
+      - extension: text_encoding
+        suffix: ".log"
+
+connectors:
+  flowlog:
+
+exporters:
+  clickhouse:
+    endpoint: tcp://clickhouse:9000
+    database: telemetry
+    traces_table_name: flow_traces
+    # ttl: 72h
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 300s
+
+  debug:
+    verbosity: detailed
+
+service:
+  extensions: [text_encoding]
+  pipelines:
+    logs/s3:
+      receivers: [awss3]
+      exporters: [flowlog]
+    traces/clickhouse:
+      receivers: [flowlog]
+      exporters: [clickhouse, debug]

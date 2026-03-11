@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "trad-signals.fullname" . }}-clickhouse
+  labels:
+    {{- include "trad-signals.labels" . | nindent 4 }}
+    app.kubernetes.io/component: clickhouse
+spec:
+  ports:
+    - port: 8123
+      targetPort: http
+      name: http
+    - port: 9000
+      targetPort: native
+      name: native
+  selector:
+    {{- include "trad-signals.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: clickhouse

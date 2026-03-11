@@ -1,0 +1,42 @@
+{{- if and .Values.seed.enabled .Values.minio.enabled }}
+{{- $fullname := include "trad-signals.fullname" . -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fullname }}-seed
+  labels:
+    {{- include "trad-signals.labels" . | nindent 4 }}
+    app.kubernetes.io/component: seed
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        {{- include "trad-signals.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: seed
+    spec:
+      restartPolicy: Never
+      initContainers:
+        - name: wait-for-minio
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - until nc -z {{ $fullname }}-minio 9000; do echo waiting for minio; sleep 2; done
+      containers:
+        - name: seed
+          image: "{{ .Values.seed.image.repository }}:{{ .Values.seed.image.tag }}"
+          imagePullPolicy: {{ .Values.seed.image.pullPolicy }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              mc alias set local http://{{ $fullname }}-minio:9000 {{ .Values.minio.rootUser }} {{ .Values.minio.rootPassword }};
+              mc mb local/{{ .Values.collector.s3.bucket }} --ignore-existing;
+              for hour in 00 01 02 03 04 05 06; do
+                for min in 00 15 30 45; do
+                  mc cp /testdata/vpc-flowlogs-v2.log.gz local/{{ .Values.collector.s3.bucket }}/{{ .Values.collector.s3.prefix }}/year=2026/month=01/day=01/hour=${hour}/minute=${min}/logs_v2.log.gz;
+                  mc cp /testdata/vpc-flowlogs-v5.log.gz local/{{ .Values.collector.s3.bucket }}/{{ .Values.collector.s3.prefix }}/year=2026/month=01/day=01/hour=${hour}/minute=${min}/logs_v5.log.gz;
+                done;
+              done;
+              echo 'Seeded test data into MinIO';
+{{- end }}

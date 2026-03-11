@@ -1,0 +1,40 @@
+collector:
+  image:
+    repository: flowlog-collector
+    tag: latest
+    pullPolicy: IfNotPresent
+  starttime: "2026-01-01"
+  endtime: "2026-01-02"
+  s3:
+    region: us-east-1
+    bucket: my-vpc-flow-logs
+    prefix: AWSLogs/123456789012/vpcflowlogs/us-east-1
+    # Set endpoint and forcePathStyle only when using MinIO or S3-compatible stores.
+    # Leave endpoint empty when using real AWS S3.
+    endpoint: ""
+    forcePathStyle: false
+  clickhouse:
+    ttl: 0
+  aws:
+    accessKeyId: minioadmin
+    secretAccessKey: minioadmin
+
+seed:
+  enabled: true
+  image:
+    repository: flowlog-seed
+    tag: latest
+    pullPolicy: IfNotPresent
+
+minio:
+  enabled: true
+  rootUser: minioadmin
+  rootPassword: minioadmin
+  persistence:
+    size: 10Gi
+    storageClass: ""
+
+clickhouse:
+  persistence:
+    size: 20Gi
+    storageClass: ""

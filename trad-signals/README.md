@@ -125,7 +125,7 @@ From the `trad-signals/` directory:
 builder --config builder-config.yaml
 ```
 
-This compiles a `flowlog-collector` binary into `./build/`. The `replaces` directive in `builder-config.yaml` resolves the `flowlogconnector` module from the local directory.
+This generates the `./build/` directory and compiles a `flowlog-collector` binary into it. The `build/` directory is a generated artifact and is safe to delete; rerun `builder --config builder-config.yaml` anytime to recreate it. The `replaces` directive in `builder-config.yaml` resolves the `flowlogconnector` module from the local directory.
 
 ### 3. Run the collector
 

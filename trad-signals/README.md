@@ -6,7 +6,6 @@ A companion example for the blog post [Before There Was OTel, There Were Signals
 
 ```
 trad-signals/
-├── post.md                          # The blog post
 ├── flowlogconnector/                # Custom OTel Collector connector (Go)
 │   ├── factory.go                   # Component factory registration
 │   ├── config.go                    # Config struct

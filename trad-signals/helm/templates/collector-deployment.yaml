@@ -1,0 +1,61 @@
+{{- $fullname := include "trad-signals.fullname" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-collector
+  labels:
+    {{- include "trad-signals.labels" . | nindent 4 }}
+    app.kubernetes.io/component: collector
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "trad-signals.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: collector
+  template:
+    metadata:
+      labels:
+        {{- include "trad-signals.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: collector
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/collector-configmap.yaml") . | sha256sum }}
+    spec:
+      initContainers:
+        - name: wait-for-clickhouse
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - until nc -z {{ $fullname }}-clickhouse 9000; do echo waiting for clickhouse; sleep 2; done
+        {{- if and .Values.seed.enabled .Values.minio.enabled }}
+        - name: wait-for-seed
+          image: minio/mc:latest
+          command:
+            - sh
+            - -c
+            - |
+              mc alias set local http://{{ $fullname }}-minio:9000 {{ .Values.minio.rootUser }} {{ .Values.minio.rootPassword }};
+              until mc stat local/{{ .Values.collector.s3.bucket }}/{{ .Values.collector.s3.prefix }}/year=2026/month=01/day=01/hour=06/minute=45/logs_v2.log.gz 2>/dev/null; do
+                echo waiting for seed data;
+                sleep 5;
+              done;
+              echo seed data ready;
+        {{- end }}
+      containers:
+        - name: collector
+          image: "{{ .Values.collector.image.repository }}:{{ .Values.collector.image.tag }}"
+          imagePullPolicy: {{ .Values.collector.image.pullPolicy }}
+          args: ["--config", "/etc/otelcol/config.yaml"]
+          env:
+            - name: AWS_ACCESS_KEY_ID
+              value: {{ .Values.collector.aws.accessKeyId | quote }}
+            - name: AWS_SECRET_ACCESS_KEY
+              value: {{ .Values.collector.aws.secretAccessKey | quote }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/otelcol
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $fullname }}-collector

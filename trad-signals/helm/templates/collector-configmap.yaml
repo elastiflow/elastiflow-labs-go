@@ -1,0 +1,60 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "trad-signals.fullname" . }}-collector
+  labels:
+    {{- include "trad-signals.labels" . | nindent 4 }}
+    app.kubernetes.io/component: collector
+data:
+  config.yaml: |
+    extensions:
+      text_encoding:
+        encoding: utf8
+        unmarshaling_separator: "\n"
+    receivers:
+      awss3:
+        starttime: {{ .Values.collector.starttime | quote }}
+        endtime: {{ .Values.collector.endtime | quote }}
+        s3downloader:
+          region: {{ .Values.collector.s3.region }}
+          s3_bucket: {{ .Values.collector.s3.bucket }}
+          s3_prefix: {{ .Values.collector.s3.prefix }}
+          s3_partition: "minute"
+          {{- if .Values.minio.enabled }}
+          endpoint: http://{{ include "trad-signals.fullname" . }}-minio:9000
+          s3_force_path_style: true
+          {{- else if .Values.collector.s3.endpoint }}
+          endpoint: {{ .Values.collector.s3.endpoint }}
+          s3_force_path_style: {{ .Values.collector.s3.forcePathStyle }}
+          {{- end }}
+        encodings:
+          - extension: text_encoding
+            suffix: ".log.gz"
+          - extension: text_encoding
+            suffix: ".log"
+    connectors:
+      flowlog:
+    exporters:
+      clickhouse:
+        endpoint: tcp://{{ include "trad-signals.fullname" . }}-clickhouse:9000
+        database: telemetry
+        traces_table_name: flow_traces
+        {{- if .Values.collector.clickhouse.ttl }}
+        ttl: {{ .Values.collector.clickhouse.ttl }}
+        {{- end }}
+        retry_on_failure:
+          enabled: true
+          initial_interval: 5s
+          max_interval: 30s
+          max_elapsed_time: 300s
+      debug:
+        verbosity: detailed
+    service:
+      extensions: [text_encoding]
+      pipelines:
+        logs/s3:
+          receivers: [awss3]
+          exporters: [flowlog]
+        traces/clickhouse:
+          receivers: [flowlog]
+          exporters: [clickhouse, debug]

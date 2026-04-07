@@ -1,0 +1,5 @@
+apiVersion: v2
+name: trad-signals
+description: AWS VPC Flow Logs to ClickHouse via OpenTelemetry
+version: 0.1.0
+appVersion: "0.120.0"

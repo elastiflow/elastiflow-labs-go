@@ -1,0 +1,20 @@
+{{- if .Values.minio.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "trad-signals.fullname" . }}-minio
+  labels:
+    {{- include "trad-signals.labels" . | nindent 4 }}
+    app.kubernetes.io/component: minio
+spec:
+  ports:
+    - port: 9000
+      targetPort: api
+      name: api
+    - port: 9001
+      targetPort: console
+      name: console
+  selector:
+    {{- include "trad-signals.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: minio
+{{- end }}
